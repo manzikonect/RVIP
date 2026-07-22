@@ -1,0 +1,7 @@
+/packages/database/ @developer-1 @developer-3
+/apps/*/auth/ @developer-1
+/apps/*/citizen/ @developer-2
+/apps/*/bank/ @developer-2
+/apps/*/valuer/ @developer-3
+/apps/*/government/ @developer-3
+/API_CONTRACTS.md @developer-1 @developer-2 @developer-3

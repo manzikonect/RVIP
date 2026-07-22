@@ -1,0 +1,2 @@
+-- RLS planning placeholder. Application middleware must enforce organisation scoping in Phase 0.
+-- Production policy creation is deferred until final tenancy rules and hosting provider are approved.

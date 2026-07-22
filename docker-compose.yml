@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgis/postgis:16-3.5
+    container_name: rvip-postgis
+    environment:
+      POSTGRES_DB: rvip
+      POSTGRES_USER: rvip
+      POSTGRES_PASSWORD: rvip_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - rvip_postgres_data:/var/lib/postgresql/data
+      - ./packages/database/sql/postgis/001_enable_postgis.sql:/docker-entrypoint-initdb.d/001_enable_postgis.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rvip -d rvip"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  rvip_postgres_data:

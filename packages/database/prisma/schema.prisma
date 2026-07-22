@@ -1,0 +1,2031 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [postgis, pgcrypto, btree_gist]
+}
+
+enum UserCategory {
+  CITIZEN
+  BANK_USER
+  VALUER_USER
+  GOVERNMENT_USER
+  PLATFORM_ADMIN
+}
+
+enum OrganisationType {
+  RVIP_OPERATOR
+  BANK
+  VALUATION_FIRM
+  IRPV
+  NATIONAL_LAND_AUTHORITY
+  GOVERNMENT_INSTITUTION
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  SUSPENDED
+  EXPIRED
+}
+
+enum RequestStatus {
+  DRAFT
+  SUBMITTED
+  AWAITING_DOCUMENTS
+  AWAITING_CONSENT
+  READY_FOR_ASSIGNMENT
+  VALUER_ASSIGNED
+  ACCEPTED_BY_VALUER
+  INSPECTION_SCHEDULED
+  VALUATION_IN_PROGRESS
+  UNDER_REVIEW
+  COMPLETED
+  CLARIFICATION_REQUESTED
+  AMENDED
+  CANCELLED
+  REJECTED
+}
+
+enum ConsentStatus {
+  DRAFT
+  ACTIVE
+  REVOKED
+  EXPIRED
+}
+
+enum ReportStatus {
+  DRAFT
+  SUBMITTED_FOR_REVIEW
+  RETURNED_FOR_CORRECTION
+  APPROVED
+  SIGNED
+  ISSUED
+  SUPERSEDED
+  WITHDRAWN
+}
+
+enum DataClassification {
+  PUBLIC
+  INTERNAL
+  CONFIDENTIAL
+  RESTRICTED
+}
+
+enum VerificationDecision {
+  APPROVED
+  REJECTED
+  RETURNED
+}
+
+enum UploadStatus {
+  INITIATED
+  UPLOADED
+  FAILED
+  CANCELLED
+}
+
+enum ScanStatus {
+  PENDING
+  CLEAN
+  INFECTED
+  FAILED
+}
+
+model User {
+  id                    String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email                 String                   @unique
+  displayName           String
+  category              UserCategory
+  phoneNumber           String?
+  status                String                   @default("ACTIVE")
+  createdAt             DateTime                 @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime                 @updatedAt @db.Timestamptz(6)
+  deletedAt             DateTime?                @db.Timestamptz(6)
+  credentials           UserCredential?
+  sessions              UserSession[]
+  memberships           OrganisationMembership[]
+  securityEvents        UserSecurityEvent[]
+  citizenProfile        CitizenProfile?
+  bankUserProfile       BankUserProfile?
+  valuerProfile         ValuerProfile?
+  governmentUserProfile GovernmentUserProfile?
+  platformAdminProfile  PlatformAdminProfile?
+  auditEvents           AuditEvent[]             @relation("AuditActor")
+  ownedDocuments        Document[]
+
+  @@map("users")
+}
+
+model UserCredential {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId       String   @unique @db.Uuid
+  passwordHash String
+  mfaEnabled   Boolean  @default(false)
+  createdAt    DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(6)
+  user         User     @relation(fields: [userId], references: [id])
+
+  @@map("user_credentials")
+}
+
+model UserSession {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String    @db.Uuid
+  sessionHash String    @unique
+  ipMetadata  Json?
+  userAgent   String?
+  expiresAt   DateTime  @db.Timestamptz(6)
+  revokedAt   DateTime? @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+  user        User      @relation(fields: [userId], references: [id])
+
+  @@index([userId, expiresAt])
+  @@map("user_sessions")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime  @db.Timestamptz(6)
+  usedAt    DateTime? @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([userId, expiresAt])
+  @@map("password_reset_tokens")
+}
+
+model EmailVerificationToken {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime  @db.Timestamptz(6)
+  usedAt    DateTime? @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([userId, expiresAt])
+  @@map("email_verification_tokens")
+}
+
+model Organisation {
+  id              String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  type            OrganisationType
+  name            String
+  registrationRef String?
+  status          String                   @default("PENDING")
+  createdAt       DateTime                 @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime                 @updatedAt @db.Timestamptz(6)
+  memberships     OrganisationMembership[]
+  invitations     OrganisationInvitation[]
+  branches        OrganisationBranch[]
+  roles           Role[]
+  valuationFirm   ValuationFirm?
+  bankInstitution BankInstitution?
+  govInstitution  GovernmentInstitution?
+
+  @@unique([type, name])
+  @@map("organisations")
+}
+
+model OrganisationMembership {
+  id             String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId         String              @db.Uuid
+  organisationId String              @db.Uuid
+  branchId       String?             @db.Uuid
+  status         String              @default("ACTIVE")
+  allowMultiOrg  Boolean             @default(false)
+  createdAt      DateTime            @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime            @updatedAt @db.Timestamptz(6)
+  user           User                @relation(fields: [userId], references: [id])
+  organisation   Organisation        @relation(fields: [organisationId], references: [id])
+  branch         OrganisationBranch? @relation(fields: [branchId], references: [id])
+  roles          MembershipRole[]
+
+  @@unique([userId, organisationId])
+  @@index([organisationId, status])
+  @@map("organisation_memberships")
+}
+
+model OrganisationInvitation {
+  id             String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organisationId String       @db.Uuid
+  email          String
+  tokenHash      String       @unique
+  status         String       @default("PENDING")
+  expiresAt      DateTime     @db.Timestamptz(6)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(6)
+  organisation   Organisation @relation(fields: [organisationId], references: [id])
+
+  @@unique([organisationId, email])
+  @@map("organisation_invitations")
+}
+
+model OrganisationBranch {
+  id             String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organisationId String                   @db.Uuid
+  name           String
+  code           String?
+  address        String?
+  createdAt      DateTime                 @default(now()) @db.Timestamptz(6)
+  organisation   Organisation             @relation(fields: [organisationId], references: [id])
+  memberships    OrganisationMembership[]
+
+  @@unique([organisationId, name])
+  @@map("organisation_branches")
+}
+
+model Role {
+  id             String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organisationId String?          @db.Uuid
+  name           String
+  portal         String
+  description    String?
+  createdAt      DateTime         @default(now()) @db.Timestamptz(6)
+  organisation   Organisation?    @relation(fields: [organisationId], references: [id])
+  permissions    RolePermission[]
+  memberships    MembershipRole[]
+
+  @@unique([organisationId, name])
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key         String           @unique
+  description String
+  createdAt   DateTime         @default(now()) @db.Timestamptz(6)
+  roles       RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String     @db.Uuid
+  permissionId String     @db.Uuid
+  role         Role       @relation(fields: [roleId], references: [id])
+  permission   Permission @relation(fields: [permissionId], references: [id])
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model MembershipRole {
+  membershipId String                 @db.Uuid
+  roleId       String                 @db.Uuid
+  membership   OrganisationMembership @relation(fields: [membershipId], references: [id])
+  role         Role                   @relation(fields: [roleId], references: [id])
+
+  @@id([membershipId, roleId])
+  @@map("membership_roles")
+}
+
+model CitizenProfile {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId          String   @unique @db.Uuid
+  identityStatus  String   @default("UNVERIFIED")
+  preferredLocale String?  @default("en")
+  createdAt       DateTime @default(now()) @db.Timestamptz(6)
+  user            User     @relation(fields: [userId], references: [id])
+
+  @@map("citizen_profiles")
+}
+
+model BankUserProfile {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String   @unique @db.Uuid
+  jobTitle    String?
+  employeeRef String?
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  user        User     @relation(fields: [userId], references: [id])
+
+  @@map("bank_user_profiles")
+}
+
+model ValuerProfile {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId              String   @unique @db.Uuid
+  registrationNumber  String?
+  professionalSummary String?
+  createdAt           DateTime @default(now()) @db.Timestamptz(6)
+  user                User     @relation(fields: [userId], references: [id])
+
+  @@map("valuer_profiles")
+}
+
+model GovernmentUserProfile {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String   @unique @db.Uuid
+  department String?
+  title      String?
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  user       User     @relation(fields: [userId], references: [id])
+
+  @@map("government_user_profiles")
+}
+
+model PlatformAdminProfile {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId      String   @unique @db.Uuid
+  supportTier String   @default("RESTRICTED")
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  user        User     @relation(fields: [userId], references: [id])
+
+  @@map("platform_admin_profiles")
+}
+
+model ValuationFirm {
+  id                 String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organisationId     String             @unique @db.Uuid
+  licenceRef         String?
+  verificationStatus VerificationStatus @default(PENDING)
+  createdAt          DateTime           @default(now()) @db.Timestamptz(6)
+  organisation       Organisation       @relation(fields: [organisationId], references: [id])
+
+  @@map("valuation_firms")
+}
+
+model ProfessionalValuer {
+  id                  String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId              String             @unique @db.Uuid
+  irpvRegistrationRef String?
+  status              VerificationStatus @default(PENDING)
+  createdAt           DateTime           @default(now()) @db.Timestamptz(6)
+
+  @@map("professional_valuers")
+}
+
+model ValuerFirmMembership {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  professionalValuerId String   @db.Uuid
+  valuationFirmId      String   @db.Uuid
+  role                 String
+  status               String   @default("ACTIVE")
+  createdAt            DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([professionalValuerId, valuationFirmId])
+  @@map("valuer_firm_memberships")
+}
+
+model ValuerLicence {
+  id                      String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  professionalValuerId    String             @db.Uuid
+  licenceNumber           String             @unique
+  status                  VerificationStatus @default(PENDING)
+  issuedAt                DateTime?          @db.Timestamptz(6)
+  expiresAt               DateTime?          @db.Timestamptz(6)
+  suspensionReason        String?
+  authorityOrganisationId String?            @db.Uuid
+  evidenceDocumentId      String?            @db.Uuid
+
+  @@map("valuer_licences")
+}
+
+model ProfessionalVerification {
+  id                   String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  subjectType          String
+  subjectId            String             @db.Uuid
+  status               VerificationStatus
+  source               String
+  verifiedAt           DateTime?          @db.Timestamptz(6)
+  expiresAt            DateTime?          @db.Timestamptz(6)
+  decisionReference    String?
+  evidenceDocumentId   String?            @db.Uuid
+  verifyingAuthorityId String?            @db.Uuid
+  createdAt            DateTime           @default(now()) @db.Timestamptz(6)
+
+  @@index([subjectType, subjectId])
+  @@map("professional_verifications")
+}
+
+model ProfessionalSpecialisation {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  professionalValuerId String   @db.Uuid
+  name                 String
+  evidenceReference    String?
+  createdAt            DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([professionalValuerId, name])
+  @@map("professional_specialisations")
+}
+
+model GovernmentInstitution {
+  id                 String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organisationId     String             @unique @db.Uuid
+  mandate            String?
+  verificationStatus VerificationStatus @default(PENDING)
+  organisation       Organisation       @relation(fields: [organisationId], references: [id])
+
+  @@map("government_institutions")
+}
+
+model BankInstitution {
+  id                 String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organisationId     String             @unique @db.Uuid
+  regulatorRef       String?
+  verificationStatus VerificationStatus @default(PENDING)
+  organisation       Organisation       @relation(fields: [organisationId], references: [id])
+  branches           BankBranch[]
+
+  @@map("bank_institutions")
+}
+
+model BankBranch {
+  id                String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bankInstitutionId String          @db.Uuid
+  name              String
+  code              String?
+  address           String?
+  bankInstitution   BankInstitution @relation(fields: [bankInstitutionId], references: [id])
+
+  @@unique([bankInstitutionId, name])
+  @@map("bank_branches")
+}
+
+model InstitutionVerification {
+  id                   String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organisationId       String             @db.Uuid
+  status               VerificationStatus
+  source               String
+  verifiedAt           DateTime?          @db.Timestamptz(6)
+  expiresAt            DateTime?          @db.Timestamptz(6)
+  verifyingAuthorityId String?            @db.Uuid
+  evidenceDocumentId   String?            @db.Uuid
+
+  @@index([organisationId, status])
+  @@map("institution_verifications")
+}
+
+model Property {
+  id                String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  primaryIdentifier String?
+  status            String                @default("ACTIVE")
+  createdAt         DateTime              @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime              @updatedAt @db.Timestamptz(6)
+  identifiers       PropertyIdentifier[]
+  observations      PropertyObservation[]
+  parcelGeometries  ParcelGeometry[]
+  addresses         PropertyAddress[]
+  requestLinks      RequestPropertyLink[]
+
+  @@map("properties")
+}
+
+model UpiValidationRule {
+  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  scheme                String
+  version               String
+  pattern               String?
+  normalisationStrategy String
+  status                String    @default("DRAFT")
+  effectiveFrom         DateTime? @db.Timestamptz(6)
+  effectiveTo           DateTime? @db.Timestamptz(6)
+  createdAt             DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@unique([scheme, version])
+  @@map("upi_validation_rules")
+}
+
+model PropertyIdentifier {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId      String    @db.Uuid
+  scheme          String
+  value           String
+  normalizedValue String?
+  status          String    @default("ACTIVE")
+  validFrom       DateTime? @db.Timestamptz(6)
+  validTo         DateTime? @db.Timestamptz(6)
+  property        Property  @relation(fields: [propertyId], references: [id])
+
+  @@unique([scheme, value])
+  @@index([normalizedValue])
+  @@map("property_identifiers")
+}
+
+model ParcelGeometry {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId    String    @db.Uuid
+  sourceId      String?   @db.Uuid
+  srid          Int       @default(4326)
+  geometryHash  String?
+  effectiveDate DateTime? @db.Timestamptz(6)
+  retrievedAt   DateTime? @db.Timestamptz(6)
+  property      Property  @relation(fields: [propertyId], references: [id])
+
+  @@index([propertyId, effectiveDate])
+  @@map("parcel_geometries")
+}
+
+model PropertyAddress {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId           String   @db.Uuid
+  addressLine          String
+  administrativeAreaId String?  @db.Uuid
+  sourceId             String?  @db.Uuid
+  property             Property @relation(fields: [propertyId], references: [id])
+
+  @@map("property_addresses")
+}
+
+model AdministrativeArea {
+  id       String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  parentId String? @db.Uuid
+  name     String
+  code     String?
+  level    String
+  srid     Int     @default(4326)
+
+  @@unique([level, name, code])
+  @@map("administrative_areas")
+}
+
+model PropertyRelationship {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fromPropertyId   String   @db.Uuid
+  toPropertyId     String   @db.Uuid
+  relationshipType String
+  sourceId         String?  @db.Uuid
+  createdAt        DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([fromPropertyId, toPropertyId, relationshipType])
+  @@map("property_relationships")
+}
+
+model DataSource {
+  id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                String                @unique
+  ownerOrganisationId String?               @db.Uuid
+  classification      DataClassification    @default(INTERNAL)
+  reliabilityScore    Decimal?              @db.Decimal(3, 2)
+  createdAt           DateTime              @default(now()) @db.Timestamptz(6)
+  connectors          SourceConnector[]
+  observations        PropertyObservation[]
+
+  @@map("data_sources")
+}
+
+model SourceConnector {
+  id              String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  dataSourceId    String         @db.Uuid
+  name            String
+  connectorType   String
+  status          String         @default("MOCK")
+  secretReference String?
+  createdAt       DateTime       @default(now()) @db.Timestamptz(6)
+  dataSource      DataSource     @relation(fields: [dataSourceId], references: [id])
+  runs            ConnectorRun[]
+
+  @@unique([dataSourceId, name])
+  @@map("source_connectors")
+}
+
+model ConnectorRun {
+  id              String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  connectorId     String                @db.Uuid
+  status          String
+  startedAt       DateTime              @default(now()) @db.Timestamptz(6)
+  completedAt     DateTime?             @db.Timestamptz(6)
+  requestMetadata Json?
+  connector       SourceConnector       @relation(fields: [connectorId], references: [id])
+  items           ConnectorRunItem[]
+  observations    PropertyObservation[]
+
+  @@map("connector_runs")
+}
+
+model ConnectorRunItem {
+  id              String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  connectorRunId  String       @db.Uuid
+  sourceRecordRef String
+  status          String
+  payloadHash     String?
+  errorCode       String?
+  connectorRun    ConnectorRun @relation(fields: [connectorRunId], references: [id])
+
+  @@map("connector_run_items")
+}
+
+model PropertyObservation {
+  id                 String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId         String                @db.Uuid
+  fieldPath          String
+  valueType          String
+  stringValue        String?
+  numericValue       Decimal?              @db.Decimal(18, 6)
+  booleanValue       Boolean?
+  jsonValue          Json?
+  unit               String?
+  sourceId           String                @db.Uuid
+  sourceRecordRef    String?
+  effectiveDate      DateTime?             @db.Timestamptz(6)
+  observedAt         DateTime              @db.Timestamptz(6)
+  retrievedAt        DateTime              @db.Timestamptz(6)
+  confidenceScore    Decimal?              @db.Decimal(3, 2)
+  verificationStatus VerificationStatus    @default(PENDING)
+  classification     DataClassification    @default(INTERNAL)
+  rawPayloadHash     String?
+  connectorRunId     String?               @db.Uuid
+  createdAt          DateTime              @default(now()) @db.Timestamptz(6)
+  property           Property              @relation(fields: [propertyId], references: [id])
+  source             DataSource            @relation(fields: [sourceId], references: [id])
+  connectorRun       ConnectorRun?         @relation(fields: [connectorRunId], references: [id])
+  evidence           ObservationEvidence[]
+
+  @@index([propertyId, fieldPath, observedAt])
+  @@map("property_observations")
+}
+
+model ObservationEvidence {
+  id            String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  observationId String              @db.Uuid
+  documentId    String?             @db.Uuid
+  url           String?
+  description   String?
+  observation   PropertyObservation @relation(fields: [observationId], references: [id])
+
+  @@map("observation_evidence")
+}
+
+model DataConflict {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId String   @db.Uuid
+  fieldPath  String
+  status     String   @default("OPEN")
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([propertyId, status])
+  @@map("data_conflicts")
+}
+
+model ConflictObservation {
+  conflictId    String @db.Uuid
+  observationId String @db.Uuid
+
+  @@id([conflictId, observationId])
+  @@map("conflict_observations")
+}
+
+model ConflictResolution {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conflictId           String   @db.Uuid
+  resolution           String
+  decidedObservationId String?  @db.Uuid
+  resolvedByUserId     String?  @db.Uuid
+  createdAt            DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("conflict_resolutions")
+}
+
+model PlanningZone {
+  id       String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name     String
+  sourceId String? @db.Uuid
+  srid     Int     @default(4326)
+
+  @@map("planning_zones")
+}
+
+model RoadSegment {
+  id       String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name     String?
+  class    String?
+  sourceId String? @db.Uuid
+  srid     Int     @default(4326)
+
+  @@map("road_segments")
+}
+
+model EnvironmentalLayer {
+  id       String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name     String
+  riskType String
+  sourceId String? @db.Uuid
+  srid     Int     @default(4326)
+
+  @@map("environmental_layers")
+}
+
+model FloodRiskLayer {
+  id        String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  riskLevel String
+  sourceId  String? @db.Uuid
+  srid      Int     @default(4326)
+
+  @@map("flood_risk_layers")
+}
+
+model PointOfInterest {
+  id       String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name     String
+  category String
+  sourceId String? @db.Uuid
+  srid     Int     @default(4326)
+
+  @@map("points_of_interest")
+}
+
+model ValuationPurpose {
+  id       String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code     String             @unique
+  label    String
+  active   Boolean            @default(true)
+  requests ValuationRequest[]
+
+  @@map("valuation_purposes")
+}
+
+model ValuationRequestStatusTransition {
+  id                 String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fromStatus         RequestStatus?
+  toStatus           RequestStatus
+  requiredPermission String?
+  active             Boolean        @default(true)
+  createdAt          DateTime       @default(now()) @db.Timestamptz(6)
+
+  @@unique([fromStatus, toStatus])
+  @@map("valuation_request_status_transitions")
+}
+
+model ValuationRequest {
+  id              String                          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestNumber   String                          @unique
+  createdByUserId String                          @db.Uuid
+  organisationId  String?                         @db.Uuid
+  purposeId       String                          @db.Uuid
+  status          RequestStatus                   @default(DRAFT)
+  loanReference   String?
+  submittedAt     DateTime?                       @db.Timestamptz(6)
+  createdAt       DateTime                        @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime                        @updatedAt @db.Timestamptz(6)
+  purpose         ValuationPurpose                @relation(fields: [purposeId], references: [id])
+  propertyLinks   RequestPropertyLink[]
+  parties         ValuationRequestParty[]
+  assignments     RequestAssignment[]
+  consents        Consent[]
+  statusHistory   ValuationRequestStatusHistory[]
+  notes           RequestNote[]
+
+  @@index([organisationId, status])
+  @@map("valuation_requests")
+}
+
+model ValuationRequestParty {
+  id             String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId      String           @db.Uuid
+  userId         String?          @db.Uuid
+  organisationId String?          @db.Uuid
+  partyType      String
+  request        ValuationRequest @relation(fields: [requestId], references: [id])
+
+  @@index([requestId, partyType])
+  @@map("valuation_request_parties")
+}
+
+model ValuationRequestStatusHistory {
+  id              String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId       String           @db.Uuid
+  fromStatus      RequestStatus?
+  toStatus        RequestStatus
+  changedByUserId String?          @db.Uuid
+  reason          String?
+  createdAt       DateTime         @default(now()) @db.Timestamptz(6)
+  request         ValuationRequest @relation(fields: [requestId], references: [id])
+
+  @@map("valuation_request_status_history")
+}
+
+model RequestPropertyLink {
+  id         String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId  String           @db.Uuid
+  propertyId String           @db.Uuid
+  linkType   String
+  request    ValuationRequest @relation(fields: [requestId], references: [id])
+  property   Property         @relation(fields: [propertyId], references: [id])
+
+  @@unique([requestId, propertyId, linkType])
+  @@map("request_property_links")
+}
+
+model RequestBankLink {
+  id                 String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId          String  @db.Uuid
+  bankOrganisationId String  @db.Uuid
+  loanApplicationId  String? @db.Uuid
+  status             String  @default("REQUESTED")
+
+  @@unique([requestId, bankOrganisationId])
+  @@map("request_bank_links")
+}
+
+model RequestAssignment {
+  id                     String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId              String               @db.Uuid
+  assignedOrganisationId String?              @db.Uuid
+  assignedValuerUserId   String?              @db.Uuid
+  status                 String               @default("PENDING")
+  assignedAt             DateTime             @default(now()) @db.Timestamptz(6)
+  request                ValuationRequest     @relation(fields: [requestId], references: [id])
+  responses              AssignmentResponse[]
+
+  @@map("request_assignments")
+}
+
+model AssignmentResponse {
+  id              String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  assignmentId    String            @db.Uuid
+  responderUserId String            @db.Uuid
+  response        String
+  reason          String?
+  createdAt       DateTime          @default(now()) @db.Timestamptz(6)
+  assignment      RequestAssignment @relation(fields: [assignmentId], references: [id])
+
+  @@map("assignment_responses")
+}
+
+model ConflictOfInterestDeclaration {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  assignmentId     String   @db.Uuid
+  declaredByUserId String   @db.Uuid
+  hasConflict      Boolean
+  details          String?
+  createdAt        DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("conflict_of_interest_declarations")
+}
+
+model ServiceLevelDeadline {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId String    @db.Uuid
+  milestone String
+  dueAt     DateTime  @db.Timestamptz(6)
+  metAt     DateTime? @db.Timestamptz(6)
+
+  @@unique([requestId, milestone])
+  @@map("service_level_deadlines")
+}
+
+model RequestNote {
+  id             String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId      String             @db.Uuid
+  authorUserId   String             @db.Uuid
+  body           String
+  classification DataClassification @default(INTERNAL)
+  createdAt      DateTime           @default(now()) @db.Timestamptz(6)
+  request        ValuationRequest   @relation(fields: [requestId], references: [id])
+
+  @@map("request_notes")
+}
+
+model Consent {
+  id                      String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId               String?           @db.Uuid
+  propertyId              String?           @db.Uuid
+  giverUserId             String            @db.Uuid
+  recipientOrganisationId String?           @db.Uuid
+  purpose                 String
+  method                  String
+  status                  ConsentStatus     @default(DRAFT)
+  startsAt                DateTime          @db.Timestamptz(6)
+  expiresAt               DateTime?         @db.Timestamptz(6)
+  revokedAt               DateTime?         @db.Timestamptz(6)
+  evidenceDocumentId      String?           @db.Uuid
+  createdAt               DateTime          @default(now()) @db.Timestamptz(6)
+  request                 ValuationRequest? @relation(fields: [requestId], references: [id])
+  parties                 ConsentParty[]
+  scopes                  ConsentScope[]
+  events                  ConsentEvent[]
+
+  @@index([giverUserId, status])
+  @@map("consents")
+}
+
+model ConsentParty {
+  id             String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  consentId      String  @db.Uuid
+  userId         String? @db.Uuid
+  organisationId String? @db.Uuid
+  partyRole      String
+  consent        Consent @relation(fields: [consentId], references: [id])
+
+  @@map("consent_parties")
+}
+
+model ConsentScope {
+  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  consentId   String  @db.Uuid
+  scopeKey    String
+  description String?
+  consent     Consent @relation(fields: [consentId], references: [id])
+
+  @@unique([consentId, scopeKey])
+  @@map("consent_scopes")
+}
+
+model ConsentEvent {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  consentId          String   @db.Uuid
+  eventType          String
+  actorUserId        String?  @db.Uuid
+  evidenceDocumentId String?  @db.Uuid
+  createdAt          DateTime @default(now()) @db.Timestamptz(6)
+  consent            Consent  @relation(fields: [consentId], references: [id])
+
+  @@map("consent_events")
+}
+
+model PropertyAuthorityClaim {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  propertyId         String   @db.Uuid
+  claimantUserId     String   @db.Uuid
+  claimType          String
+  status             String   @default("PENDING")
+  evidenceDocumentId String?  @db.Uuid
+  createdAt          DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([propertyId, claimantUserId])
+  @@map("property_authority_claims")
+}
+
+model PropertyAuthorityVerification {
+  id               String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  claimId          String             @db.Uuid
+  status           VerificationStatus
+  source           String
+  verifiedByUserId String?            @db.Uuid
+  createdAt        DateTime           @default(now()) @db.Timestamptz(6)
+
+  @@map("property_authority_verifications")
+}
+
+model DataAccessGrant {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  subjectUserId  String?   @db.Uuid
+  organisationId String?   @db.Uuid
+  entityType     String
+  entityId       String    @db.Uuid
+  purpose        String
+  startsAt       DateTime  @db.Timestamptz(6)
+  expiresAt      DateTime? @db.Timestamptz(6)
+  revokedAt      DateTime? @db.Timestamptz(6)
+
+  @@index([entityType, entityId])
+  @@map("data_access_grants")
+}
+
+model Inspection {
+  id          String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId   String                 @db.Uuid
+  propertyId  String                 @db.Uuid
+  status      String                 @default("DRAFT")
+  scheduledAt DateTime?              @db.Timestamptz(6)
+  submittedAt DateTime?              @db.Timestamptz(6)
+  createdAt   DateTime               @default(now()) @db.Timestamptz(6)
+  assignments InspectionAssignment[]
+  locations   InspectionLocation[]
+  photos      InspectionPhoto[]
+  documents   InspectionDocument[]
+
+  @@index([requestId, status])
+  @@map("inspections")
+}
+
+model InspectionAssignment {
+  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  inspectionId String     @db.Uuid
+  userId       String     @db.Uuid
+  role         String
+  inspection   Inspection @relation(fields: [inspectionId], references: [id])
+
+  @@unique([inspectionId, userId, role])
+  @@map("inspection_assignments")
+}
+
+model InspectionAppointment {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  inspectionId String    @db.Uuid
+  startsAt     DateTime  @db.Timestamptz(6)
+  endsAt       DateTime? @db.Timestamptz(6)
+  status       String    @default("SCHEDULED")
+
+  @@map("inspection_appointments")
+}
+
+model InspectionChecklist {
+  id      String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name    String
+  version String
+  active  Boolean @default(true)
+
+  @@unique([name, version])
+  @@map("inspection_checklists")
+}
+
+model InspectionResponse {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  inspectionId String    @db.Uuid
+  checklistId  String?   @db.Uuid
+  questionKey  String
+  value        Json
+  capturedAt   DateTime  @db.Timestamptz(6)
+  uploadedAt   DateTime? @db.Timestamptz(6)
+
+  @@index([inspectionId, questionKey])
+  @@map("inspection_responses")
+}
+
+model InspectionObservation {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  inspectionId String    @db.Uuid
+  fieldPath    String
+  value        Json
+  capturedAt   DateTime  @db.Timestamptz(6)
+  uploadedAt   DateTime? @db.Timestamptz(6)
+
+  @@map("inspection_observations")
+}
+
+model InspectionLocation {
+  id                String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  inspectionId      String     @db.Uuid
+  latitude          Decimal    @db.Decimal(10, 7)
+  longitude         Decimal    @db.Decimal(10, 7)
+  gpsAccuracyMeters Decimal?   @db.Decimal(8, 2)
+  capturedAt        DateTime   @db.Timestamptz(6)
+  uploadedAt        DateTime?  @db.Timestamptz(6)
+  inspection        Inspection @relation(fields: [inspectionId], references: [id])
+
+  @@map("inspection_locations")
+}
+
+model InspectionPhoto {
+  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  inspectionId String     @db.Uuid
+  documentId   String     @db.Uuid
+  caption      String?
+  capturedAt   DateTime   @db.Timestamptz(6)
+  uploadedAt   DateTime?  @db.Timestamptz(6)
+  inspection   Inspection @relation(fields: [inspectionId], references: [id])
+
+  @@map("inspection_photos")
+}
+
+model InspectionDocument {
+  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  inspectionId String     @db.Uuid
+  documentId   String     @db.Uuid
+  documentType String
+  inspection   Inspection @relation(fields: [inspectionId], references: [id])
+
+  @@map("inspection_documents")
+}
+
+model InspectionStatusHistory {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  inspectionId    String   @db.Uuid
+  fromStatus      String?
+  toStatus        String
+  changedByUserId String?  @db.Uuid
+  createdAt       DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("inspection_status_history")
+}
+
+model ValuationCase {
+  id               String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId        String                @unique @db.Uuid
+  leadValuerUserId String?               @db.Uuid
+  status           String                @default("OPEN")
+  createdAt        DateTime              @default(now()) @db.Timestamptz(6)
+  methods          CaseValuationMethod[]
+  reports          Report[]
+
+  @@map("valuation_cases")
+}
+
+model ValuationCaseStatusHistory {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  caseId     String   @db.Uuid
+  fromStatus String?
+  toStatus   String
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("valuation_case_status_history")
+}
+
+model ValuationMethod {
+  id          String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code        String                @unique
+  name        String
+  description String?
+  caseMethods CaseValuationMethod[]
+
+  @@map("valuation_methods")
+}
+
+model CaseValuationMethod {
+  id            String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  caseId        String          @db.Uuid
+  methodId      String          @db.Uuid
+  status        String          @default("DRAFT")
+  valuationCase ValuationCase   @relation(fields: [caseId], references: [id])
+  method        ValuationMethod @relation(fields: [methodId], references: [id])
+
+  @@unique([caseId, methodId])
+  @@map("case_valuation_methods")
+}
+
+model ValuationAssumption {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  caseId    String   @db.Uuid
+  text      String
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("valuation_assumptions")
+}
+
+model ValuationLimitation {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  caseId    String   @db.Uuid
+  text      String
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("valuation_limitations")
+}
+
+model ValuationInput {
+  id                  String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  caseId              String  @db.Uuid
+  inputKey            String
+  value               Json
+  sourceObservationId String? @db.Uuid
+
+  @@unique([caseId, inputKey])
+  @@map("valuation_inputs")
+}
+
+model ValuationCalculation {
+  id               String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  caseId           String               @db.Uuid
+  name             String
+  currentVersionId String?              @db.Uuid
+  createdAt        DateTime             @default(now()) @db.Timestamptz(6)
+  versions         CalculationVersion[]
+
+  @@map("valuation_calculations")
+}
+
+model CalculationVersion {
+  id            String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  calculationId String               @db.Uuid
+  versionNumber Int
+  inputs        Json
+  outputs       Json
+  notes         String?
+  createdAt     DateTime             @default(now()) @db.Timestamptz(6)
+  calculation   ValuationCalculation @relation(fields: [calculationId], references: [id])
+
+  @@unique([calculationId, versionNumber])
+  @@map("calculation_versions")
+}
+
+model ComparableProperty {
+  id                String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  caseId            String                 @db.Uuid
+  propertyId        String?                @db.Uuid
+  sourceDescription String
+  transactionValue  Decimal?               @db.Decimal(18, 2)
+  transactionDate   DateTime?              @db.Timestamptz(6)
+  srid              Int                    @default(4326)
+  adjustments       ComparableAdjustment[]
+
+  @@map("comparable_properties")
+}
+
+model ComparableAdjustment {
+  id                   String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  comparablePropertyId String             @db.Uuid
+  factor               String
+  amount               Decimal?           @db.Decimal(18, 2)
+  rationale            String
+  comparable           ComparableProperty @relation(fields: [comparablePropertyId], references: [id])
+
+  @@map("comparable_adjustments")
+}
+
+model ComparableEvidence {
+  id                   String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  comparablePropertyId String  @db.Uuid
+  documentId           String? @db.Uuid
+  description          String?
+
+  @@map("comparable_evidence")
+}
+
+model ValuationConclusion {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  caseId           String   @db.Uuid
+  concludedValue   Decimal  @db.Decimal(18, 2)
+  currency         String   @default("RWF")
+  conclusionDate   DateTime @db.Timestamptz(6)
+  preparedByUserId String   @db.Uuid
+  rationale        String
+
+  @@map("valuation_conclusions")
+}
+
+model ReviewAssignment {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  caseId         String   @db.Uuid
+  reviewerUserId String   @db.Uuid
+  status         String   @default("PENDING")
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("review_assignments")
+}
+
+model ReviewFinding {
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reviewAssignmentId String    @db.Uuid
+  severity           String
+  finding            String
+  resolvedAt         DateTime? @db.Timestamptz(6)
+
+  @@map("review_findings")
+}
+
+model ReviewDecision {
+  id                 String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reviewAssignmentId String               @db.Uuid
+  decision           VerificationDecision
+  notes              String?
+  decidedAt          DateTime             @default(now()) @db.Timestamptz(6)
+
+  @@map("review_decisions")
+}
+
+model Report {
+  id               String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  caseId           String          @db.Uuid
+  status           ReportStatus    @default(DRAFT)
+  currentVersionId String?         @db.Uuid
+  createdAt        DateTime        @default(now()) @db.Timestamptz(6)
+  valuationCase    ValuationCase   @relation(fields: [caseId], references: [id])
+  versions         ReportVersion[]
+
+  @@map("reports")
+}
+
+model ReportVersion {
+  id              String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId        String           @db.Uuid
+  versionNumber   Int
+  status          ReportStatus     @default(DRAFT)
+  contentHash     String?
+  createdByUserId String           @db.Uuid
+  createdAt       DateTime         @default(now()) @db.Timestamptz(6)
+  report          Report           @relation(fields: [reportId], references: [id])
+  sections        ReportSection[]
+  documents       ReportDocument[]
+
+  @@unique([reportId, versionNumber])
+  @@map("report_versions")
+}
+
+model ReportSection {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportVersionId String        @db.Uuid
+  sectionKey      String
+  title           String
+  content         Json
+  reportVersion   ReportVersion @relation(fields: [reportVersionId], references: [id])
+
+  @@unique([reportVersionId, sectionKey])
+  @@map("report_sections")
+}
+
+model ReportDocument {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportVersionId String        @db.Uuid
+  documentId      String        @db.Uuid
+  documentRole    String
+  reportVersion   ReportVersion @relation(fields: [reportVersionId], references: [id])
+
+  @@map("report_documents")
+}
+
+model ReportSignature {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportVersionId    String   @db.Uuid
+  signerUserId       String   @db.Uuid
+  signatureProvider  String
+  signatureReference String
+  signedAt           DateTime @db.Timestamptz(6)
+
+  @@map("report_signatures")
+}
+
+model ReportRecipient {
+  id             String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId       String  @db.Uuid
+  userId         String? @db.Uuid
+  organisationId String? @db.Uuid
+  recipientRole  String
+
+  @@map("report_recipients")
+}
+
+model ReportAccessGrant {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId       String    @db.Uuid
+  userId         String?   @db.Uuid
+  organisationId String?   @db.Uuid
+  startsAt       DateTime  @db.Timestamptz(6)
+  expiresAt      DateTime? @db.Timestamptz(6)
+  revokedAt      DateTime? @db.Timestamptz(6)
+
+  @@map("report_access_grants")
+}
+
+model ReportVerificationToken {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId  String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime? @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@map("report_verification_tokens")
+}
+
+model ReportStatusHistory {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId        String        @db.Uuid
+  fromStatus      ReportStatus?
+  toStatus        ReportStatus
+  changedByUserId String?       @db.Uuid
+  createdAt       DateTime      @default(now()) @db.Timestamptz(6)
+
+  @@map("report_status_history")
+}
+
+model ReportAmendment {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId            String   @db.Uuid
+  supersededVersionId String   @db.Uuid
+  amendmentVersionId  String   @db.Uuid
+  reason              String
+  createdAt           DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("report_amendments")
+}
+
+model StorageObject {
+  id                String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bucket            String
+  storageKey        String             @unique
+  sizeBytes         BigInt
+  mimeType          String
+  sha256Hash        String
+  classification    DataClassification
+  retentionCategory String
+  createdAt         DateTime           @default(now()) @db.Timestamptz(6)
+  documents         DocumentVersion[]
+
+  @@map("storage_objects")
+}
+
+model Document {
+  id             String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerUserId    String?            @db.Uuid
+  organisationId String?            @db.Uuid
+  title          String
+  documentType   String
+  classification DataClassification
+  uploadStatus   UploadStatus       @default(INITIATED)
+  scanStatus     ScanStatus         @default(PENDING)
+  createdAt      DateTime           @default(now()) @db.Timestamptz(6)
+  owner          User?              @relation(fields: [ownerUserId], references: [id])
+  versions       DocumentVersion[]
+  links          DocumentLink[]
+
+  @@index([organisationId, createdAt])
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  documentId      String        @db.Uuid
+  storageObjectId String        @db.Uuid
+  versionNumber   Int
+  createdAt       DateTime      @default(now()) @db.Timestamptz(6)
+  document        Document      @relation(fields: [documentId], references: [id])
+  storageObject   StorageObject @relation(fields: [storageObjectId], references: [id])
+
+  @@unique([documentId, versionNumber])
+  @@map("document_versions")
+}
+
+model DocumentLink {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  documentId String   @db.Uuid
+  entityType String
+  entityId   String   @db.Uuid
+  document   Document @relation(fields: [documentId], references: [id])
+
+  @@index([entityType, entityId])
+  @@map("document_links")
+}
+
+model UploadSession {
+  id         String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  documentId String       @db.Uuid
+  status     UploadStatus @default(INITIATED)
+  expiresAt  DateTime     @db.Timestamptz(6)
+  createdAt  DateTime     @default(now()) @db.Timestamptz(6)
+
+  @@map("upload_sessions")
+}
+
+model MalwareScanResult {
+  id                String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  documentVersionId String     @db.Uuid
+  status            ScanStatus
+  scanner           String
+  scannedAt         DateTime?  @db.Timestamptz(6)
+  details           Json?
+
+  @@map("malware_scan_results")
+}
+
+model DocumentAccessEvent {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  documentId  String   @db.Uuid
+  actorUserId String?  @db.Uuid
+  action      String
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("document_access_events")
+}
+
+model LoanApplication {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bankOrganisationId String   @db.Uuid
+  reference          String
+  customerUserId     String?  @db.Uuid
+  status             String
+  createdAt          DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([bankOrganisationId, reference])
+  @@map("loan_applications")
+}
+
+model LoanPropertyCollateral {
+  id                String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  loanApplicationId String  @db.Uuid
+  propertyId        String  @db.Uuid
+  collateralNotes   String?
+
+  @@unique([loanApplicationId, propertyId])
+  @@map("loan_property_collateral")
+}
+
+model BankValuationRequest {
+  id                 String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bankOrganisationId String  @db.Uuid
+  valuationRequestId String  @db.Uuid
+  loanApplicationId  String? @db.Uuid
+  status             String  @default("OPEN")
+
+  @@unique([bankOrganisationId, valuationRequestId])
+  @@map("bank_valuation_requests")
+}
+
+model BankReportReview {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId           String   @db.Uuid
+  bankOrganisationId String   @db.Uuid
+  reviewerUserId     String   @db.Uuid
+  status             String
+  notes              String?
+  createdAt          DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("bank_report_reviews")
+}
+
+model BankReportAcceptance {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId           String   @db.Uuid
+  bankOrganisationId String   @db.Uuid
+  acceptedByUserId   String   @db.Uuid
+  acceptedAt         DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([reportId, bankOrganisationId])
+  @@map("bank_report_acceptances")
+}
+
+model RevaluationRequest {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  originalRequestId String   @db.Uuid
+  requestedByUserId String   @db.Uuid
+  reason            String
+  status            String   @default("REQUESTED")
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("revaluation_requests")
+}
+
+model BankCaseReference {
+  id                 String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  bankOrganisationId String @db.Uuid
+  entityType         String
+  entityId           String @db.Uuid
+  reference          String
+
+  @@unique([bankOrganisationId, reference])
+  @@map("bank_case_references")
+}
+
+model ProfessionalStandard {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  code          String   @unique
+  title         String
+  version       String
+  effectiveFrom DateTime @db.Timestamptz(6)
+  documentId    String?  @db.Uuid
+
+  @@map("professional_standards")
+}
+
+model ReportTemplate {
+  id         String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name       String
+  version    String
+  status     String
+  documentId String? @db.Uuid
+
+  @@unique([name, version])
+  @@map("report_templates")
+}
+
+model FeeSchedule {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name          String
+  version       String
+  status        String
+  effectiveFrom DateTime @db.Timestamptz(6)
+  rules         Json
+
+  @@unique([name, version])
+  @@map("fee_schedules")
+}
+
+model QualityAssuranceReview {
+  id                     String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId               String   @db.Uuid
+  reviewerOrganisationId String   @db.Uuid
+  status                 String
+  findings               Json?
+  createdAt              DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("quality_assurance_reviews")
+}
+
+model ProfessionalComplaint {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  complainantUserId    String?  @db.Uuid
+  professionalValuerId String?  @db.Uuid
+  valuationFirmId      String?  @db.Uuid
+  status               String
+  summary              String
+  createdAt            DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("professional_complaints")
+}
+
+model ComplaintEvent {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  complaintId String   @db.Uuid
+  eventType   String
+  actorUserId String?  @db.Uuid
+  notes       String?
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("complaint_events")
+}
+
+model DisciplinaryReference {
+  id                      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  professionalValuerId    String?  @db.Uuid
+  authorityOrganisationId String   @db.Uuid
+  decisionReference       String
+  decisionDate            DateTime @db.Timestamptz(6)
+  summary                 String
+
+  @@map("disciplinary_references")
+}
+
+model ProfessionalAuditCase {
+  id                     String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  subjectType            String
+  subjectId              String   @db.Uuid
+  openedByOrganisationId String   @db.Uuid
+  status                 String
+  createdAt              DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("professional_audit_cases")
+}
+
+model IntegrationPartner {
+  id             String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name           String        @unique
+  organisationId String?       @db.Uuid
+  status         String        @default("MOCK")
+  integrations   Integration[]
+
+  @@map("integration_partners")
+}
+
+model Integration {
+  id              String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  partnerId       String                @db.Uuid
+  name            String
+  integrationType String
+  status          String                @default("MOCK")
+  partner         IntegrationPartner    @relation(fields: [partnerId], references: [id])
+  endpoints       IntegrationEndpoint[]
+
+  @@unique([partnerId, name])
+  @@map("integrations")
+}
+
+model IntegrationCredentialsMetadata {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  integrationId   String    @db.Uuid
+  secretReference String
+  credentialType  String
+  rotatedAt       DateTime? @db.Timestamptz(6)
+
+  @@map("integration_credentials_metadata")
+}
+
+model IntegrationEndpoint {
+  id            String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  integrationId String      @db.Uuid
+  name          String
+  method        String
+  pathTemplate  String
+  integration   Integration @relation(fields: [integrationId], references: [id])
+
+  @@unique([integrationId, name])
+  @@map("integration_endpoints")
+}
+
+model IntegrationPermission {
+  id               String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  integrationId    String @db.Uuid
+  permissionKey    String
+  scopeDescription String
+
+  @@unique([integrationId, permissionKey])
+  @@map("integration_permissions")
+}
+
+model SynchronisationJob {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  integrationId String    @db.Uuid
+  jobType       String
+  status        String    @default("PENDING")
+  startedAt     DateTime? @db.Timestamptz(6)
+  completedAt   DateTime? @db.Timestamptz(6)
+
+  @@map("synchronisation_jobs")
+}
+
+model SynchronisationEvent {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  jobId     String   @db.Uuid
+  eventType String
+  payload   Json?
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("synchronisation_events")
+}
+
+model SourceDatasetVersion {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  dataSourceId String   @db.Uuid
+  versionRef   String
+  retrievedAt  DateTime @db.Timestamptz(6)
+  checksum     String?
+
+  @@unique([dataSourceId, versionRef])
+  @@map("source_dataset_versions")
+}
+
+model IntegrationIncident {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  integrationId String   @db.Uuid
+  severity      String
+  status        String
+  summary       String
+  createdAt     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("integration_incidents")
+}
+
+model Notification {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  recipientUserId String?  @db.Uuid
+  organisationId  String?  @db.Uuid
+  type            String
+  title           String
+  body            String
+  entityType      String?
+  entityId        String?  @db.Uuid
+  createdAt       DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([recipientUserId, createdAt])
+  @@map("notifications")
+}
+
+model NotificationPreference {
+  id               String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId           String  @db.Uuid
+  channel          String
+  notificationType String
+  enabled          Boolean @default(true)
+
+  @@unique([userId, channel, notificationType])
+  @@map("notification_preferences")
+}
+
+model NotificationDelivery {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  notificationId    String    @db.Uuid
+  channel           String
+  status            String
+  providerReference String?
+  sentAt            DateTime? @db.Timestamptz(6)
+
+  @@map("notification_deliveries")
+}
+
+model CaseThread {
+  id         String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  entityType String
+  entityId   String        @db.Uuid
+  visibility String
+  createdAt  DateTime      @default(now()) @db.Timestamptz(6)
+  messages   CaseMessage[]
+
+  @@index([entityType, entityId])
+  @@map("case_threads")
+}
+
+model CaseMessage {
+  id           String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  threadId     String     @db.Uuid
+  authorUserId String     @db.Uuid
+  body         String
+  createdAt    DateTime   @default(now()) @db.Timestamptz(6)
+  thread       CaseThread @relation(fields: [threadId], references: [id])
+
+  @@map("case_messages")
+}
+
+model ClarificationRequest {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId        String?  @db.Uuid
+  reportId         String?  @db.Uuid
+  raisedByUserId   String   @db.Uuid
+  assignedToUserId String?  @db.Uuid
+  status           String   @default("OPEN")
+  question         String
+  createdAt        DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("clarification_requests")
+}
+
+model ClarificationResponse {
+  id                     String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  clarificationRequestId String   @db.Uuid
+  responderUserId        String   @db.Uuid
+  body                   String
+  createdAt              DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("clarification_responses")
+}
+
+model SupportRequest {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requesterUserId String?  @db.Uuid
+  organisationId  String?  @db.Uuid
+  status          String   @default("OPEN")
+  subject         String
+  body            String
+  createdAt       DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("support_requests")
+}
+
+model FeeQuote {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId String?  @db.Uuid
+  amount    Decimal  @db.Decimal(18, 2)
+  currency  String   @default("RWF")
+  status    String   @default("DRAFT")
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("fee_quotes")
+}
+
+model Invoice {
+  id                     String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  invoiceNumber          String        @unique
+  billedToUserId         String?       @db.Uuid
+  billedToOrganisationId String?       @db.Uuid
+  status                 String        @default("DRAFT")
+  totalAmount            Decimal       @db.Decimal(18, 2)
+  currency               String        @default("RWF")
+  createdAt              DateTime      @default(now()) @db.Timestamptz(6)
+  items                  InvoiceItem[]
+
+  @@map("invoices")
+}
+
+model InvoiceItem {
+  id          String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  invoiceId   String  @db.Uuid
+  description String
+  quantity    Decimal @db.Decimal(10, 2)
+  unitAmount  Decimal @db.Decimal(18, 2)
+  invoice     Invoice @relation(fields: [invoiceId], references: [id])
+
+  @@map("invoice_items")
+}
+
+model Payment {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  invoiceId String?  @db.Uuid
+  amount    Decimal  @db.Decimal(18, 2)
+  currency  String   @default("RWF")
+  provider  String?
+  status    String   @default("PENDING")
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("payments")
+}
+
+model PaymentAttempt {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  paymentId         String   @db.Uuid
+  providerReference String?
+  status            String
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("payment_attempts")
+}
+
+model Refund {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  paymentId String   @db.Uuid
+  amount    Decimal  @db.Decimal(18, 2)
+  status    String
+  reason    String?
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("refunds")
+}
+
+model PaymentAllocation {
+  id         String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  paymentId  String  @db.Uuid
+  entityType String
+  entityId   String  @db.Uuid
+  amount     Decimal @db.Decimal(18, 2)
+
+  @@map("payment_allocations")
+}
+
+model AuditEvent {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  actorUserId          String?  @db.Uuid
+  actingOrganisationId String?  @db.Uuid
+  action               String
+  entityType           String
+  entityId             String?  @db.Uuid
+  requestId            String?  @db.Uuid
+  ipMetadata           Json?
+  userAgent            String?
+  previousState        Json?
+  newState             Json?
+  safeMetadata         Json?
+  createdAt            DateTime @default(now()) @db.Timestamptz(6)
+  actor                User?    @relation("AuditActor", fields: [actorUserId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([actingOrganisationId, createdAt])
+  @@map("audit_events")
+}
+
+model DataAccessEvent {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  subjectUserId        String?  @db.Uuid
+  actorUserId          String?  @db.Uuid
+  actingOrganisationId String?  @db.Uuid
+  entityType           String
+  entityId             String   @db.Uuid
+  action               String
+  purpose              String
+  createdAt            DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([subjectUserId, createdAt])
+  @@map("data_access_events")
+}
+
+model ReportAccessEvent {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId    String   @db.Uuid
+  actorUserId String?  @db.Uuid
+  action      String
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("report_access_events")
+}
+
+model PermissionChangeEvent {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  changedByUserId String   @db.Uuid
+  membershipId    String?  @db.Uuid
+  roleId          String?  @db.Uuid
+  permissionKey   String?
+  action          String
+  createdAt       DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("permission_change_events")
+}
+
+model RetentionPolicy {
+  id                  String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                String  @unique
+  entityType          String
+  retentionPeriodDays Int
+  legalBasis          String
+  active              Boolean @default(true)
+
+  @@map("retention_policies")
+}
+
+model RetentionAction {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  policyId   String   @db.Uuid
+  entityType String
+  entityId   String   @db.Uuid
+  action     String
+  status     String
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("retention_actions")
+}
+
+model SecurityIncident {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  severity   String
+  status     String
+  summary    String
+  detectedAt DateTime  @default(now()) @db.Timestamptz(6)
+  resolvedAt DateTime? @db.Timestamptz(6)
+
+  @@map("security_incidents")
+}
+
+model UserSecurityEvent {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String   @db.Uuid
+  eventType  String
+  ipMetadata Json?
+  userAgent  String?
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  user       User     @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt])
+  @@map("user_security_events")
+}
+
+model LoginAttempt {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email         String
+  ipMetadata    Json?
+  userAgent     String?
+  success       Boolean
+  failureReason String?
+  createdAt     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([email, createdAt])
+  @@map("login_attempts")
+}
